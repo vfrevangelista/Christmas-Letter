@@ -34,17 +34,66 @@ Red`;
 
 const initialPhotos = Array(10).fill("");
 
+const PHOTO_DB_NAME = "christmas-letter-db";
+const PHOTO_STORE_NAME = "saved";
+
+function openPhotoDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(PHOTO_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(PHOTO_STORE_NAME)) {
+        db.createObjectStore(PHOTO_STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function readSavedPhotos() {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(PHOTO_STORE_NAME, "readonly");
+    const request = transaction.objectStore(PHOTO_STORE_NAME).get("photos");
+    request.onsuccess = () => {
+      db.close();
+      resolve(request.result || null);
+    };
+    request.onerror = () => {
+      db.close();
+      reject(request.error);
+    };
+  });
+}
+
+async function savePhotosToDB(photos) {
+  const db = await openPhotoDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(PHOTO_STORE_NAME, "readwrite");
+    transaction.objectStore(PHOTO_STORE_NAME).put(photos, "photos");
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      db.close();
+      reject(transaction.error);
+    };
+    transaction.onabort = () => {
+      db.close();
+      reject(transaction.error || new Error("Photo save was cancelled."));
+    };
+  });
+}
+
+
 function App() {
   const [letter, setLetter] = useState(
     () => localStorage.getItem("christmas-letter") || originalLetter
   );
-  const [photos, setPhotos] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem("christmas-photos") || "null") || initialPhotos;
-    } catch {
-      return initialPhotos;
-    }
-  });
+  const [photos, setPhotos] = useState(initialPhotos);
+  const [photosLoaded, setPhotosLoaded] = useState(false);
   const [opened, setOpened] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
   const [editing, setEditing] = useState(
@@ -56,13 +105,56 @@ function App() {
     localStorage.setItem("christmas-letter", letter);
   }, [letter]);
 
+  // Load photos from IndexedDB and migrate older localStorage photos if present.
   useEffect(() => {
-    try {
-      localStorage.setItem("christmas-photos", JSON.stringify(photos));
-    } catch (error) {
-      console.warn("Photos could not be saved in browser storage:", error);
+    let cancelled = false;
+
+    async function loadPhotos() {
+      try {
+        let savedPhotos = await readSavedPhotos();
+
+        if (!savedPhotos) {
+          try {
+            const oldPhotos = JSON.parse(localStorage.getItem("christmas-photos") || "null");
+            if (Array.isArray(oldPhotos)) {
+              savedPhotos = oldPhotos;
+              await savePhotosToDB(oldPhotos);
+            }
+          } catch (migrationError) {
+            console.warn("Could not migrate older photos:", migrationError);
+          }
+        }
+
+        if (!cancelled) {
+          setPhotos(
+            Array.isArray(savedPhotos) && savedPhotos.length === 10
+              ? savedPhotos
+              : initialPhotos
+          );
+        }
+      } catch (error) {
+        console.error("Could not load saved photos:", error);
+        if (!cancelled) {
+          alert("Saved photos could not be loaded. Please check your browser storage settings.");
+        }
+      } finally {
+        if (!cancelled) setPhotosLoaded(true);
+      }
     }
-  }, [photos]);
+
+    loadPhotos();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Save changes only after the initial database load is complete.
+  useEffect(() => {
+    if (!photosLoaded) return;
+
+    savePhotosToDB(photos).catch(error => {
+      console.error("Photos could not be saved:", error);
+      alert("A photo could not be saved. Please try a smaller image or another browser.");
+    });
+  }, [photos, photosLoaded]);
 
   function openEnvelope() {
     if (opened) return;
@@ -108,7 +200,7 @@ function App() {
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-      // JPEG compression greatly reduces localStorage usage.
+      // JPEG compression reduces the amount of space each photo needs.
       const compressedPhoto = canvas.toDataURL("image/jpeg", 0.68);
 
       setPhotos(current => {
@@ -183,8 +275,8 @@ function App() {
           </button>
         </div>
         <p className="admin-note">
-          Preview and editing currently use this browser's local storage.
-          Cloud saving and private admin authentication will be connected before publishing.
+          Your letter and photos are saved in this browser. Photos use IndexedDB for more storage space.
+          They will not automatically appear on another device unless cloud storage is added.
         </p>
       </main>
     );
