@@ -196,7 +196,7 @@ function App() {
           <div className={`letter-paper ${unfolded ? "unfolded" : ""}`}>
             <div className="paper-decoration">✦　❄　✦</div>
             <div className="letter-content">
-              <h2>To my poging jowa (nakikita na kitang namumula at nahihiya),</h2>
+              <h2>To my poging jowa</h2>
               {typed && paragraphs.map((paragraph, index) => (
                 <p
                   className="letter-paragraph"
