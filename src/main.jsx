@@ -23,7 +23,7 @@ Merry Christmas, my love! ❤️
 
 I hope you feel loved today and every day. Wherever you are, I hope a little piece of my warmth reaches you. Take care of yourself for me, eat properly, get enough rest, and don't forget that someone out here is missing you like crazy.
 
-I love you so much, handsome. You're the best Christmas gift I could ever ask for, and I'm so lucky that I get to call you mine.
+I love you so much, my poging papi jowa. You're the best Christmas gift I could ever ask for, and I'm so lucky that I get to call you mine.
 
 See you soon, baby. I'm saving all my hugs and kisses for you. And just so you know, there's no escaping them when we finally meet. HAHAHA!
 
@@ -196,7 +196,7 @@ function App() {
           <div className={`letter-paper ${unfolded ? "unfolded" : ""}`}>
             <div className="paper-decoration">✦　❄　✦</div>
             <div className="letter-content">
-              <h2>To my handsome,</h2>
+              <h2>To my poging jowa (nakikita na kitang namumula at nahihiya),</h2>
               {typed && paragraphs.map((paragraph, index) => (
                 <p
                   className="letter-paragraph"
