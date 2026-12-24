@@ -1,7 +1,11 @@
-
 import React, { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { createClient } from "@supabase/supabase-js";
 import "./style.css";
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+const supabasePublishableKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const supabase = createClient(supabaseUrl, supabasePublishableKey);
 
 const originalLetter = `Hello, Love!
 
@@ -33,60 +37,7 @@ Love,
 Red`;
 
 const initialPhotos = Array(10).fill("");
-
-const PHOTO_DB_NAME = "christmas-letter-db";
-const PHOTO_STORE_NAME = "saved";
-
-function openPhotoDB() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(PHOTO_DB_NAME, 1);
-    request.onupgradeneeded = () => {
-      const db = request.result;
-      if (!db.objectStoreNames.contains(PHOTO_STORE_NAME)) {
-        db.createObjectStore(PHOTO_STORE_NAME);
-      }
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function readSavedPhotos() {
-  const db = await openPhotoDB();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(PHOTO_STORE_NAME, "readonly");
-    const request = transaction.objectStore(PHOTO_STORE_NAME).get("photos");
-    request.onsuccess = () => {
-      db.close();
-      resolve(request.result || null);
-    };
-    request.onerror = () => {
-      db.close();
-      reject(request.error);
-    };
-  });
-}
-
-async function savePhotosToDB(photos) {
-  const db = await openPhotoDB();
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(PHOTO_STORE_NAME, "readwrite");
-    transaction.objectStore(PHOTO_STORE_NAME).put(photos, "photos");
-    transaction.oncomplete = () => {
-      db.close();
-      resolve();
-    };
-    transaction.onerror = () => {
-      db.close();
-      reject(transaction.error);
-    };
-    transaction.onabort = () => {
-      db.close();
-      reject(transaction.error || new Error("Photo save was cancelled."));
-    };
-  });
-}
-
+const BUCKET = "christmas-photos";
 
 function App() {
   const [letter, setLetter] = useState(
@@ -96,65 +47,166 @@ function App() {
   const [photosLoaded, setPhotosLoaded] = useState(false);
   const [opened, setOpened] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
-  const [editing, setEditing] = useState(
-    window.location.pathname === "/admin"
-  );
+  const [editing, setEditing] = useState(window.location.pathname === "/admin");
   const [typed, setTyped] = useState(false);
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!alive) return;
+      if (error) console.error(error);
+      setSession(data?.session || null);
+      setAuthReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setAuthReady(true);
+    });
+    return () => {
+      alive = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("christmas-letter", letter);
   }, [letter]);
 
-  // Load photos from IndexedDB and migrate older localStorage photos if present.
   useEffect(() => {
-    let cancelled = false;
-
+    let alive = true;
     async function loadPhotos() {
-      try {
-        let savedPhotos = await readSavedPhotos();
-
-        if (!savedPhotos) {
-          try {
-            const oldPhotos = JSON.parse(localStorage.getItem("christmas-photos") || "null");
-            if (Array.isArray(oldPhotos)) {
-              savedPhotos = oldPhotos;
-              await savePhotosToDB(oldPhotos);
-            }
-          } catch (migrationError) {
-            console.warn("Could not migrate older photos:", migrationError);
+      const { data, error } = await supabase
+        .from("christmas_photos")
+        .select("slot, storage_path")
+        .order("slot", { ascending: true });
+      if (error) {
+        console.error("Could not load shared photos:", error);
+        if (alive) setStatus("Photos could not be loaded. Please check the Supabase setup.");
+      } else if (alive) {
+        const next = [...initialPhotos];
+        for (const row of data || []) {
+          if (row.slot >= 0 && row.slot < 10 && row.storage_path) {
+            const { data: publicData } = supabase.storage.from(BUCKET).getPublicUrl(row.storage_path);
+            next[row.slot] = publicData.publicUrl;
           }
         }
-
-        if (!cancelled) {
-          setPhotos(
-            Array.isArray(savedPhotos) && savedPhotos.length === 10
-              ? savedPhotos
-              : initialPhotos
-          );
-        }
-      } catch (error) {
-        console.error("Could not load saved photos:", error);
-        if (!cancelled) {
-          alert("Saved photos could not be loaded. Please check your browser storage settings.");
-        }
-      } finally {
-        if (!cancelled) setPhotosLoaded(true);
+        setPhotos(next);
       }
+      if (alive) setPhotosLoaded(true);
     }
-
     loadPhotos();
-    return () => { cancelled = true; };
+    return () => { alive = false; };
   }, []);
 
-  // Save changes only after the initial database load is complete.
-  useEffect(() => {
-    if (!photosLoaded) return;
+  async function handleLogin(event) {
+    event.preventDefault();
+    setBusy(true);
+    setStatus("");
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    setBusy(false);
+    if (error) setStatus(error.message);
+    else setStatus("Signed in. You can now manage your photos.");
+  }
 
-    savePhotosToDB(photos).catch(error => {
-      console.error("Photos could not be saved:", error);
-      alert("A photo could not be saved. Please try a smaller image or another browser.");
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    setStatus("You have signed out.");
+  }
+
+  function compressImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read this image."));
+      reader.onload = () => {
+        const image = new Image();
+        image.onerror = () => reject(new Error("This image could not be opened."));
+        image.onload = () => {
+          const maxSide = 1200;
+          const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          const context = canvas.getContext("2d");
+          if (!context) return reject(new Error("Image processing is unavailable."));
+          context.fillStyle = "#ffffff";
+          context.fillRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob(
+            blob => blob ? resolve(blob) : reject(new Error("Could not compress this image.")),
+            "image/jpeg",
+            0.75
+          );
+        };
+        image.src = reader.result;
+      };
+      reader.readAsDataURL(file);
     });
-  }, [photos, photosLoaded]);
+  }
+
+  async function uploadPhoto(index, file) {
+    if (!file) return;
+    if (!session) {
+      alert("Please sign in at /admin before uploading photos.");
+      return;
+    }
+    if (!file.type.startsWith("image/")) {
+      alert("Please select an image file.");
+      return;
+    }
+    setBusy(true);
+    setStatus(`Uploading photo ${index + 1}...`);
+    try {
+      const blob = await compressImage(file);
+      const path = `photo-${index + 1}.jpg`;
+      const { error: uploadError } = await supabase.storage
+        .from(BUCKET)
+        .upload(path, blob, { upsert: true, contentType: "image/jpeg", cacheControl: "3600" });
+      if (uploadError) throw uploadError;
+      const { error: rowError } = await supabase
+        .from("christmas_photos")
+        .upsert({ slot: index, storage_path: path, updated_at: new Date().toISOString() });
+      if (rowError) throw rowError;
+      const { data: publicData } = supabase.storage.from(BUCKET).getPublicUrl(path);
+      setPhotos(current => {
+        const next = [...current];
+        next[index] = `${publicData.publicUrl}?v=${Date.now()}`;
+        return next;
+      });
+      setStatus(`Photo ${index + 1} uploaded. Everyone can now see it.`);
+    } catch (error) {
+      console.error(error);
+      setStatus(`Upload failed: ${error.message || "Please check your Supabase policies."}`);
+      alert(`Photo upload failed: ${error.message || "Please check your Supabase setup."}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetEverything() {
+    if (!confirm("Reset the letter and remove all 10 shared photos? This affects everyone who opens the link.")) return;
+    setBusy(true);
+    try {
+      const paths = Array.from({ length: 10 }, (_, i) => `photo-${i + 1}.jpg`);
+      const { error: storageError } = await supabase.storage.from(BUCKET).remove(paths);
+      if (storageError) throw storageError;
+      const { error: tableError } = await supabase.from("christmas_photos").delete().gte("slot", 0);
+      if (tableError) throw tableError;
+      setLetter(originalLetter);
+      setPhotos(initialPhotos);
+      setStatus("The letter was reset and shared photos were removed.");
+    } catch (error) {
+      console.error(error);
+      setStatus(`Could not reset everything: ${error.message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function openEnvelope() {
     if (opened) return;
@@ -163,60 +215,33 @@ function App() {
     setTimeout(() => setTyped(true), 2300);
   }
 
-  async function uploadPhoto(index, file) {
-    if (!file) return;
-
-    if (!file.type.startsWith("image/")) {
-      alert("Please select an image file.");
-      return;
-    }
-
-    try {
-      // Resize and compress each image before saving it.
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error("Could not read this image."));
-        reader.readAsDataURL(file);
-      });
-
-      const image = await new Promise((resolve, reject) => {
-        const img = new Image();
-        img.onload = () => resolve(img);
-        img.onerror = () => reject(new Error("This image could not be opened."));
-        img.src = dataUrl;
-      });
-
-      const maxSide = 1000;
-      const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("Image processing is unavailable.");
-
-      context.fillStyle = "#ffffff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-
-      // JPEG compression reduces the amount of space each photo needs.
-      const compressedPhoto = canvas.toDataURL("image/jpeg", 0.68);
-
-      setPhotos(current => {
-        const next = [...current];
-        next[index] = compressedPhoto;
-        return next;
-      });
-    } catch (error) {
-      console.error(error);
-      alert("This picture could not be added. Please try another image.");
-    }
-  }
-
   const paragraphs = letter.split("\n\n");
 
   if (editing) {
+    if (!authReady) {
+      return <main className="admin"><section className="editor-card"><p>Loading secure admin...</p></section></main>;
+    }
+    if (!session) {
+      return (
+        <main className="admin">
+          <div className="admin-header">
+            <span>🎄 CHRISTMAS STUDIO</span>
+            <h1>Admin Sign In</h1>
+            <p>Sign in to upload and manage your shared Christmas photos.</p>
+          </div>
+          <section className="editor-card">
+            <form onSubmit={handleLogin}>
+              <label className="field-label" htmlFor="admin-email">EMAIL</label>
+              <input id="admin-email" className="letter-editor" type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="username" />
+              <label className="field-label" htmlFor="admin-password">PASSWORD</label>
+              <input id="admin-password" className="letter-editor" type="password" value={password} onChange={e => setPassword(e.target.value)} required autoComplete="current-password" />
+              <button className="gold-button" type="submit" disabled={busy}>{busy ? "Signing in..." : "Sign in"}</button>
+            </form>
+            {status && <p className="hint">{status}</p>}
+          </section>
+        </main>
+      );
+    }
     return (
       <main className="admin">
         <div className="admin-header">
@@ -224,60 +249,30 @@ function App() {
           <h1>Your Christmas Letter</h1>
           <p>Edit your message and add your favorite memories.</p>
         </div>
-
         <section className="editor-card">
           <label className="field-label">YOUR LETTER</label>
-          <textarea
-            className="letter-editor"
-            value={letter}
-            onChange={e => setLetter(e.target.value)}
-          />
-          <p className="hint">Your edits are saved automatically in this browser.</p>
+          <textarea className="letter-editor" value={letter} onChange={e => setLetter(e.target.value)} />
+          <p className="hint">Your letter text is saved in this browser. The photos below are shared online.</p>
         </section>
-
         <section className="editor-card">
           <label className="field-label">YOUR 10 CHRISTMAS MEMORIES</label>
           <div className="upload-grid">
             {photos.map((photo, index) => (
               <label className="upload-slot" key={index}>
-                {photo ? (
-                  <img src={photo} alt={`Memory ${index + 1}`} />
-                ) : (
-                  <span className="upload-placeholder">
-                    <b>＋</b> Photo {index + 1}
-                  </span>
-                )}
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={e => uploadPhoto(index, e.target.files[0])}
-                />
+                {photo ? <img src={photo} alt={`Memory ${index + 1}`} /> : <span className="upload-placeholder"><b>＋</b> Photo {index + 1}</span>}
+                <input type="file" accept="image/*" disabled={busy || !photosLoaded} onChange={e => { uploadPhoto(index, e.target.files[0]); e.target.value = ""; }} />
               </label>
             ))}
           </div>
-          <p className="hint">Choose up to 10 pictures. Select a photo again to replace it.</p>
+          <p className="hint">Choose up to 10 pictures. Select a photo again to replace it. Uploaded photos are visible to anyone with your letter link.</p>
         </section>
-
         <div className="admin-actions">
-          <button className="gold-button" onClick={() => {
-            setEditing(false);
-            window.history.pushState({}, "", "/");
-          }}>
-            Preview Christmas Letter ✨
-          </button>
-          <button className="plain-button" onClick={() => {
-            if (confirm("Reset the letter and remove all 10 photos?")) {
-              setLetter(originalLetter);
-              setPhotos(initialPhotos);
-            }
-          }}>
-            Reset everything
-          </button>
+          <button className="gold-button" disabled={busy} onClick={() => { setEditing(false); window.history.pushState({}, "", "/"); }}>Preview Christmas Letter ✨</button>
+          <button className="plain-button" disabled={busy} onClick={resetEverything}>Reset everything</button>
+          <button className="plain-button" disabled={busy} onClick={handleLogout}>Sign out</button>
         </div>
-        <p className="admin-note">
-          Your letter and photos are saved in this browser. Photos use IndexedDB for more storage space.
-          They will not automatically appear on another device unless cloud storage is added.
-        </p>
+        {status && <p className="admin-note" role="status">{status}</p>}
+        <p className="admin-note">Photos are stored in Supabase and shared with visitors. Only an authenticated admin can upload, replace, or delete them.</p>
       </main>
     );
   }
@@ -286,45 +281,26 @@ function App() {
     <main className="christmas-page">
       <div className="snow" aria-hidden="true">
         {Array.from({ length: 45 }, (_, i) => (
-          <i key={i} style={{
-            left: `${(i * 37) % 100}%`,
-            animationDelay: `${(i * 0.73) % 12}s`,
-            animationDuration: `${8 + (i % 9)}s`,
-            opacity: 0.35 + (i % 6) / 10
-          }} />
+          <i key={i} style={{ left: `${(i * 37) % 100}%`, animationDelay: `${(i * 0.73) % 12}s`, animationDuration: `${8 + (i % 9)}s`, opacity: 0.35 + (i % 6) / 10 }} />
         ))}
       </div>
-
       <div className="glow glow-one" />
       <div className="glow glow-two" />
-
       <header className="hero">
         <div className="tiny-stars">✦　❄　✧　❄　✦</div>
         <p className="eyebrow">A LITTLE CHRISTMAS MAGIC</p>
         <h1>A Christmas Letter</h1>
         <p className="subtitle">Made with love, just for you.</p>
       </header>
-
       {!opened && (
         <section className="envelope-scene">
           <p className="instruction">You have a special letter waiting...</p>
-          <button className="envelope-button" onClick={openEnvelope}
-            aria-label="Open your Christmas letter">
-            <div className="envelope">
-              <div className="envelope-back" />
-              <div className="envelope-paper">
-                <span>For my favorite person</span>
-                <b>❤️</b>
-              </div>
-              <div className="envelope-front" />
-              <div className="envelope-flap" />
-              <div className="wax-seal">R</div>
-            </div>
+          <button className="envelope-button" onClick={openEnvelope} aria-label="Open your Christmas letter">
+            <div className="envelope"><div className="envelope-back" /><div className="envelope-paper"><span>For my favorite person</span><b>❤️</b></div><div className="envelope-front" /><div className="envelope-flap" /><div className="wax-seal">R</div></div>
           </button>
           <p className="open-caption">OPEN YOUR LETTER ♡</p>
         </section>
       )}
-
       {opened && (
         <section className="letter-stage">
           <div className={`letter-paper ${unfolded ? "unfolded" : ""}`}>
@@ -332,45 +308,27 @@ function App() {
             <div className="letter-content">
               <h2>To my poging jowa</h2>
               {typed && paragraphs.map((paragraph, index) => (
-                <p
-                  className="letter-paragraph"
-                  key={index}
-                  style={{ animationDelay: `${index * 0.65}s` }}
-                >
-                  {paragraph}
-                </p>
+                <p className="letter-paragraph" key={index} style={{ animationDelay: `${index * 0.65}s` }}>{paragraph}</p>
               ))}
               {typed && (
                 <>
                   <div className="photo-gallery">
                     {photos.map((photo, index) => photo && (
-                      <figure className="polaroid" key={index}
-                        style={{ "--rotation": `${index % 2 ? 3 : -3}deg`, animationDelay: `${index * 0.25}s` }}>
+                      <figure className="polaroid" key={index} style={{ "--rotation": `${index % 2 ? 3 : -3}deg`, animationDelay: `${index * 0.25}s` }}>
                         <img src={photo} alt={`Our memory ${index + 1}`} />
                         <figcaption>Our little memory ♡</figcaption>
                       </figure>
                     ))}
                   </div>
-                  <div className="signature">
-                    <span>With all my love,</span>
-                    <strong>Red ❤️</strong>
-                  </div>
+                  <div className="signature"><span>With all my love,</span><strong>Red ❤️</strong></div>
                   <div className="ending">MERRY CHRISTMAS, MY LOVE ✨</div>
                 </>
               )}
             </div>
           </div>
-          <button className="replay-button" onClick={() => {
-            setOpened(false);
-            setUnfolded(false);
-            setTyped(false);
-            window.scrollTo({ top: 0, behavior: "smooth" });
-          }}>
-            ↻ Experience it again
-          </button>
+          <button className="replay-button" onClick={() => { setOpened(false); setUnfolded(false); setTyped(false); window.scrollTo({ top: 0, behavior: "smooth" }); }}>↻ Experience it again</button>
         </section>
       )}
-
       <footer>MADE WITH LOVE BY RED · MERRY CHRISTMAS ❤️</footer>
     </main>
   );
