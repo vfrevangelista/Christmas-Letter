@@ -31,10 +31,7 @@ I love you so much, my poging papi jowa. You're the best Christmas gift I could 
 
 See you soon, baby. I'm saving all my hugs and kisses for you. And just so you know, there's no escaping them when we finally meet. HAHAHA!
 
-I love you, always and in all ways. ❤️
-
-Love,
-Red`;
+I love you, always and in all ways. ❤️`;
 
 const initialPhotos = Array(10).fill("");
 const BUCKET = "christmas-photos";
