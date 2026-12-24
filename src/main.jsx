@@ -38,9 +38,13 @@ function App() {
   const [letter, setLetter] = useState(
     () => localStorage.getItem("christmas-letter") || originalLetter
   );
-  const [photos, setPhotos] = useState(
-    () => JSON.parse(localStorage.getItem("christmas-photos") || "null") || initialPhotos
-  );
+  const [photos, setPhotos] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("christmas-photos") || "null") || initialPhotos;
+    } catch {
+      return initialPhotos;
+    }
+  });
   const [opened, setOpened] = useState(false);
   const [unfolded, setUnfolded] = useState(false);
   const [editing, setEditing] = useState(
@@ -53,7 +57,11 @@ function App() {
   }, [letter]);
 
   useEffect(() => {
-    localStorage.setItem("christmas-photos", JSON.stringify(photos));
+    try {
+      localStorage.setItem("christmas-photos", JSON.stringify(photos));
+    } catch (error) {
+      console.warn("Photos could not be saved in browser storage:", error);
+    }
   }, [photos]);
 
   function openEnvelope() {
@@ -63,21 +71,55 @@ function App() {
     setTimeout(() => setTyped(true), 2300);
   }
 
-  function uploadPhoto(index, file) {
+  async function uploadPhoto(index, file) {
     if (!file) return;
+
     if (!file.type.startsWith("image/")) {
       alert("Please select an image file.");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
+
+    try {
+      // Resize and compress each image before saving it.
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Could not read this image."));
+        reader.readAsDataURL(file);
+      });
+
+      const image = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("This image could not be opened."));
+        img.src = dataUrl;
+      });
+
+      const maxSide = 1000;
+      const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Image processing is unavailable.");
+
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      // JPEG compression greatly reduces localStorage usage.
+      const compressedPhoto = canvas.toDataURL("image/jpeg", 0.68);
+
       setPhotos(current => {
         const next = [...current];
-        next[index] = reader.result;
+        next[index] = compressedPhoto;
         return next;
       });
-    };
-    reader.readAsDataURL(file);
+    } catch (error) {
+      console.error(error);
+      alert("This picture could not be added. Please try another image.");
+    }
   }
 
   const paragraphs = letter.split("\n\n");
